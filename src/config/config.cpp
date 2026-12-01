@@ -240,6 +240,41 @@ void ParseConfigJson(const std::string& content, AppConfig& cfg) {
     cfg.doubleCapsConvert = parseBool("double_caps_convert", true);
     cfg.passwordGuard = parseBool("password_guard", true);
     cfg.autostart = parseBool("autostart", false);
+    cfg.autoSpacePunctuation = parseBool("auto_space_punctuation", true);
+    cfg.autoCapitalize = parseBool("auto_capitalize", true);
+    cfg.autoCorrectWords = parseBool("auto_correct_words", true);
+    cfg.wordSuggestions = parseBool("word_suggestions", true);
+
+    // Parse suggestion_hotkey
+    cfg.suggestionHotkey = SuggestionHotkey::Ctrl123;
+    {
+        size_t hkPos = content.find("\"suggestion_hotkey\"");
+        if (hkPos != std::string::npos) {
+            size_t colon = content.find(':', hkPos);
+            size_t nextComma = (colon != std::string::npos) ? content.find_first_of(",}", colon) : std::string::npos;
+            size_t quotePos = (colon != std::string::npos) ? content.find('\"', colon + 1) : std::string::npos;
+            if (quotePos != std::string::npos && (nextComma == std::string::npos || quotePos < nextComma)) {
+                std::string hkVal;
+                size_t p = quotePos;
+                if (ParseJsonString(content, p, hkVal)) {
+                    std::string lowerHk = Platform::ToLower(hkVal);
+                    if (lowerHk == "alt_123") {
+                        cfg.suggestionHotkey = SuggestionHotkey::Alt123;
+                    } else if (lowerHk == "ctrl_shift_123") {
+                        cfg.suggestionHotkey = SuggestionHotkey::CtrlShift123;
+                    } else if (lowerHk == "ctrl_alt_123") {
+                        cfg.suggestionHotkey = SuggestionHotkey::CtrlAlt123;
+                    } else if (lowerHk == "f1_f3") {
+                        cfg.suggestionHotkey = SuggestionHotkey::F1F2F3;
+                    } else if (lowerHk == "alt_qwe") {
+                        cfg.suggestionHotkey = SuggestionHotkey::AltQWE;
+                    } else {
+                        cfg.suggestionHotkey = SuggestionHotkey::Ctrl123;
+                    }
+                }
+            }
+        }
+    }
 
     // Parse theme
     cfg.theme = ThemeMode::Auto;
@@ -363,6 +398,16 @@ std::string SerializeConfigJson(const AppConfig& cfg) {
     if (cfg.theme == ThemeMode::Light) themeStr = "light";
     else if (cfg.theme == ThemeMode::Dark) themeStr = "dark";
 
+    const char* hotkeyStr = "ctrl_123";
+    switch (cfg.suggestionHotkey) {
+    case SuggestionHotkey::Alt123:       hotkeyStr = "alt_123"; break;
+    case SuggestionHotkey::CtrlShift123: hotkeyStr = "ctrl_shift_123"; break;
+    case SuggestionHotkey::CtrlAlt123:   hotkeyStr = "ctrl_alt_123"; break;
+    case SuggestionHotkey::F1F2F3:       hotkeyStr = "f1_f3"; break;
+    case SuggestionHotkey::AltQWE:       hotkeyStr = "alt_qwe"; break;
+    default:                             hotkeyStr = "ctrl_123"; break;
+    }
+
     std::ostringstream ss;
     ss << "{\n";
     ss << "  \"auto_switch\": " << (cfg.autoSwitch ? "true" : "false") << ",\n";
@@ -371,6 +416,11 @@ std::string SerializeConfigJson(const AppConfig& cfg) {
     ss << "  \"double_caps_convert\": " << (cfg.doubleCapsConvert ? "true" : "false") << ",\n";
     ss << "  \"password_guard\": " << (cfg.passwordGuard ? "true" : "false") << ",\n";
     ss << "  \"autostart\": " << (cfg.autostart ? "true" : "false") << ",\n";
+    ss << "  \"auto_space_punctuation\": " << (cfg.autoSpacePunctuation ? "true" : "false") << ",\n";
+    ss << "  \"auto_capitalize\": " << (cfg.autoCapitalize ? "true" : "false") << ",\n";
+    ss << "  \"auto_correct_words\": " << (cfg.autoCorrectWords ? "true" : "false") << ",\n";
+    ss << "  \"word_suggestions\": " << (cfg.wordSuggestions ? "true" : "false") << ",\n";
+    ss << "  \"suggestion_hotkey\": \"" << hotkeyStr << "\",\n";
     ss << "  \"theme\": \"" << themeStr << "\",\n";
     ss << "  \"exclusions\": [\n";
 
@@ -436,6 +486,11 @@ void ConfigManager::SyncAtomicsLocked(bool bumpAppLayoutsVersion, bool bumpWordD
     capsHoldSwitchAtomic_.store(config_.capsHoldSwitch, std::memory_order_relaxed);
     doubleCapsConvertAtomic_.store(config_.doubleCapsConvert, std::memory_order_relaxed);
     passwordGuardAtomic_.store(config_.passwordGuard, std::memory_order_relaxed);
+    autoSpacePunctuationAtomic_.store(config_.autoSpacePunctuation, std::memory_order_relaxed);
+    autoCapitalizeAtomic_.store(config_.autoCapitalize, std::memory_order_relaxed);
+    autoCorrectWordsAtomic_.store(config_.autoCorrectWords, std::memory_order_relaxed);
+    wordSuggestionsAtomic_.store(config_.wordSuggestions, std::memory_order_relaxed);
+    suggestionHotkeyAtomic_.store(static_cast<int>(config_.suggestionHotkey), std::memory_order_relaxed);
     hasAppLayoutRulesAtomic_.store(!config_.appLayouts.empty(), std::memory_order_relaxed);
     hasWordDictionaryAtomic_.store(!config_.wordDictionary.empty(), std::memory_order_relaxed);
     if (bumpAppLayoutsVersion) {

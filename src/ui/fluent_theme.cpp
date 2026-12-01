@@ -1181,6 +1181,49 @@ void DrawFluentIcon(
         rt->DrawLine(pt(6.0f, 12.8f), pt(3.2f, 10.5f), brush, sw, round);
         break;
     }
+    case FluentIcon::SpellCheck: {
+        // Stylized 'A' + checkmark
+        rt->DrawLine(pt(2.6f, 10.4f), pt(5.3f, 3.0f), brush, sw, round);
+        rt->DrawLine(pt(5.3f, 3.0f), pt(8.0f, 10.4f), brush, sw, round);
+        rt->DrawLine(pt(3.6f, 8.0f), pt(7.0f, 8.0f), brush, sw, round);
+        rt->DrawLine(pt(7.2f, 12.0f), pt(9.4f, 14.0f), brush, sw, round);
+        rt->DrawLine(pt(9.4f, 14.0f), pt(13.6f, 9.2f), brush, sw, round);
+        break;
+    }
+    case FluentIcon::SpaceBar: {
+        // Spacebar bracket [___]
+        rt->DrawLine(pt(2.4f, 8.2f), pt(2.4f, 11.4f), brush, sw, round);
+        rt->DrawLine(pt(2.4f, 11.4f), pt(13.6f, 11.4f), brush, sw, round);
+        rt->DrawLine(pt(13.6f, 11.4f), pt(13.6f, 8.2f), brush, sw, round);
+        rt->DrawLine(pt(5.2f, 5.0f), pt(10.8f, 5.0f), brush, sw, round);
+        break;
+    }
+    case FluentIcon::AutoCap: {
+        // Upward shift-like 'A^'
+        rt->DrawLine(pt(3.2f, 12.4f), pt(6.5f, 3.8f), brush, sw, round);
+        rt->DrawLine(pt(6.5f, 3.8f), pt(9.8f, 12.4f), brush, sw, round);
+        rt->DrawLine(pt(4.4f, 9.5f), pt(8.6f, 9.5f), brush, sw, round);
+        rt->DrawLine(pt(12.2f, 11.6f), pt(12.2f, 4.4f), brush, sw, round);
+        rt->DrawLine(pt(10.5f, 6.2f), pt(12.2f, 4.4f), brush, sw, round);
+        rt->DrawLine(pt(13.9f, 6.2f), pt(12.2f, 4.4f), brush, sw, round);
+        break;
+    }
+    case FluentIcon::Suggestions: {
+        // 3 stacked menu lines inside rounded card
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(r(2.4f, 2.4f, 13.6f, 13.6f), 2.2f * s, 2.2f * s), brush, sw, round);
+        rt->DrawLine(pt(4.8f, 5.6f), pt(11.2f, 5.6f), brush, sw, round);
+        rt->DrawLine(pt(4.8f, 8.0f), pt(10.2f, 8.0f), brush, sw, round);
+        rt->DrawLine(pt(4.8f, 10.4f), pt(9.2f, 10.4f), brush, sw, round);
+        break;
+    }
+    case FluentIcon::Keyboard: {
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(r(2.0f, 4.0f, 14.0f, 12.2f), 2.0f * s, 2.0f * s), brush, sw, round);
+        rt->DrawLine(pt(4.2f, 6.8f), pt(5.4f, 6.8f), brush, sw, round);
+        rt->DrawLine(pt(7.4f, 6.8f), pt(8.6f, 6.8f), brush, sw, round);
+        rt->DrawLine(pt(10.6f, 6.8f), pt(11.8f, 6.8f), brush, sw, round);
+        rt->DrawLine(pt(5.2f, 9.6f), pt(10.8f, 9.6f), brush, sw, round);
+        break;
+    }
     default:
         break;
     }

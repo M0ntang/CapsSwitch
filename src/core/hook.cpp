@@ -1,11 +1,69 @@
 #include "core/hook.hpp"
 #include "core/layout_engine.hpp"
 #include "core/detector.hpp"
+#include "core/spell_engine.hpp"
+#include "core/suggestion_hotkey.hpp"
+#include "core/text_assistant.hpp"
 #include "config/config.hpp"
+#include "platform/caret_locator.hpp"
 #include "platform/password_guard.hpp"
 #include "platform/win32_utils.hpp"
+#include "ui/suggestion_popup.hpp"
 
 namespace Core {
+
+namespace {
+
+TextAssistConfig BuildTextAssistConfig(const Config::ConfigManager& cfgMgr) {
+    TextAssistConfig cfg;
+    cfg.autoSpacePunctuation = cfgMgr.AutoSpacePunctuation();
+    cfg.autoCapitalize = cfgMgr.AutoCapitalize();
+    cfg.autoCorrectWords = cfgMgr.AutoCorrectWords();
+    cfg.wordSuggestions = cfgMgr.WordSuggestions();
+    return cfg;
+}
+
+bool IsAssistAllowedForWindow(HWND fg, const Config::ConfigManager& cfgMgr, bool& outIsExcluded) {
+    std::wstring procName = Platform::GetProcessNameByHwnd(fg);
+    outIsExcluded = cfgMgr.IsProcessExcluded(procName);
+    if (outIsExcluded || Platform::IsConsoleOrTerminalProcess(procName)) {
+        return false;
+    }
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid == 0 || pid == GetCurrentProcessId()) {
+        return false;
+    }
+    return true;
+}
+
+void ApplyTextAssistAction(HWND fg, const TextAssistAction& act) {
+    if (act.hasReplacement) {
+        LayoutEngine::Instance().SimulateReplacement(act.eraseCount, act.replacementText);
+    } else if (act.appendChar != 0) {
+        LayoutEngine::Instance().SendUnicodeChar(act.appendChar);
+    }
+
+    if (act.syncDetectorBuffer) {
+        Detector::Instance().SetCurrentBuffer(act.newDetectorBuffer);
+    }
+    if (act.syncDetectorLastWord) {
+        Detector::Instance().SetLastWord(act.newLastWord, act.newLastDelimiter);
+    }
+
+    if (act.hideSuggestions) {
+        UI::SuggestionPopup::Instance().PostHide();
+    } else if (act.updateSuggestions && !act.suggestions.empty()) {
+        RECT caretRc{};
+        if (Platform::CaretLocator::Instance().TryGetCaretScreenRect(fg, caretRc)) {
+            UI::SuggestionPopup::Instance().PostUpdate(act.suggestions, caretRc);
+        } else {
+            UI::SuggestionPopup::Instance().PostHide();
+        }
+    }
+}
+
+} // namespace
 
 HHOOK HookManager::s_hKbdHook = nullptr;
 HHOOK HookManager::s_hMouseHook = nullptr;
@@ -37,12 +95,17 @@ void HookManager::SetPaused(bool paused) {
         pendingSwitchLang_.store(0, std::memory_order_relaxed);
         pendingSwitchHwnd_.store(nullptr, std::memory_order_relaxed);
         doubleCapsPending_.store(false, std::memory_order_relaxed);
+        pendingAcceptSuggestion_.store(-1, std::memory_order_relaxed);
         foregroundChangedPending_.store(false, std::memory_order_relaxed);
         pendingForegroundHwnd_.store(nullptr, std::memory_order_relaxed);
+        suppressedSuggestionVk_ = 0;
+        suppressNextSpaceUp_ = false;
         capsHoldHwnd_ = nullptr;
         capsState_.Reset();
         PushResetEvent(true);
         Detector::Instance().Reset();
+        TextAssistant::Instance().Reset();
+        UI::SuggestionPopup::Instance().PostHide();
     } else {
         pendingForegroundHwnd_.store(nullptr, std::memory_order_relaxed);
         resetForegroundTracking_.store(true, std::memory_order_relaxed);
@@ -160,6 +223,17 @@ void HookManager::PostDoubleCapsAction() {
     SetEvent(hKeyEvent_);
 }
 
+void HookManager::PostAcceptSuggestion(int slotIndex) {
+    if (slotIndex < 0 || slotIndex > 2) return;
+    pendingAcceptSuggestion_.store(slotIndex, std::memory_order_release);
+    SetEvent(hKeyEvent_);
+}
+
+bool HookManager::HasPendingKeyEvents() {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    return !eventQueue_.empty();
+}
+
 void HookManager::OnForegroundChanged(HWND hwnd) {
     PushResetEvent(true);
     pendingForegroundHwnd_.store(hwnd, std::memory_order_release);
@@ -186,6 +260,11 @@ void CALLBACK HookManager::WinEventProc(HWINEVENTHOOK /*hWinEventHook*/, DWORD e
 LRESULT CALLBACK HookManager::LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode >= 0 && (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN)) {
         if (!LayoutEngine::IsSimulatingInput() && s_instance && !s_isPaused.load(std::memory_order_relaxed)) {
+            auto* pMouse = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
+            if (wParam == WM_LBUTTONDOWN && pMouse && UI::SuggestionPopup::Instance().ContainsScreenPoint(pMouse->pt)) {
+                return CallNextHookEx(s_hMouseHook, nCode, wParam, lParam);
+            }
+            TextAssistant::Instance().ClearSuppressedSpace();
             s_instance->PushResetEvent(true);
         }
     }
@@ -203,6 +282,16 @@ LRESULT CALLBACK HookManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPA
     if ((pKbd->flags & LLKHF_INJECTED) || LayoutEngine::IsSimulatingInput()) {
         return CallNextHookEx(s_hKbdHook, nCode, wParam, lParam);
     }
+
+    struct HookScopeGuard {
+        std::atomic<bool>* flag = nullptr;
+        explicit HookScopeGuard(std::atomic<bool>* f) : flag(f) {
+            if (flag) flag->store(true, std::memory_order_release);
+        }
+        ~HookScopeGuard() {
+            if (flag) flag->store(false, std::memory_order_release);
+        }
+    } hookScope(s_instance ? &s_instance->inKeyboardHook_ : nullptr);
 
     bool isDown = (wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN);
     bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
@@ -289,6 +378,47 @@ LRESULT CALLBACK HookManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPA
     if (isUp && s_instance && s_instance->capsState_.ShouldSuppressKeyUp(pKbd->vkCode)) {
         return 1;
     }
+    if (isUp && s_instance) {
+        if (s_instance->suppressedSuggestionVk_ != 0 && pKbd->vkCode == s_instance->suppressedSuggestionVk_) {
+            s_instance->suppressedSuggestionVk_ = 0;
+            return 1;
+        }
+        if (s_instance->suppressNextSpaceUp_ && pKbd->vkCode == VK_SPACE) {
+            s_instance->suppressNextSpaceUp_ = false;
+            return 1;
+        }
+    }
+
+    const bool isBareModifier =
+        (pKbd->vkCode == VK_SHIFT || pKbd->vkCode == VK_LSHIFT || pKbd->vkCode == VK_RSHIFT ||
+         pKbd->vkCode == VK_CONTROL || pKbd->vkCode == VK_LCONTROL || pKbd->vkCode == VK_RCONTROL ||
+         pKbd->vkCode == VK_MENU || pKbd->vkCode == VK_LMENU || pKbd->vkCode == VK_RMENU);
+
+    // 2.5 Predictive suggestion hotkey selection & duplicate auto-space suppression
+    if (!isPaused && isDown && s_instance) {
+        int visibleCount = UI::SuggestionPopup::Instance().GetVisibleCount();
+        if (visibleCount > 0 && cfgMgr.WordSuggestions()) {
+            auto hkMode = cfgMgr.GetSuggestionHotkey();
+            int slot = MatchSuggestionHotkey(hkMode, pKbd->vkCode, isShift, isCtrl, isAlt, isWin);
+            if (slot >= 0 && slot < visibleCount) {
+                s_instance->suppressedSuggestionVk_ = pKbd->vkCode;
+                if (DoesSuggestionHotkeyUseAlt(hkMode)) {
+                    LayoutEngine::Instance().SendAltMenuMaskKey();
+                }
+                s_instance->PostAcceptSuggestion(slot);
+                return 1;
+            }
+        }
+
+        if (pKbd->vkCode == VK_SPACE && !isCtrl && !isAlt && !isWin) {
+            if (TextAssistant::Instance().ConsumeSuppressedSpace()) {
+                s_instance->suppressNextSpaceUp_ = true;
+                return 1;
+            }
+        } else if (!isBareModifier && pKbd->vkCode != VK_SPACE) {
+            TextAssistant::Instance().ClearSuppressedSpace();
+        }
+    }
 
     // 3. Navigation and control keys: reset word buffer in strict queue order
     if (isDown) {
@@ -302,17 +432,21 @@ LRESULT CALLBACK HookManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPA
         }
     }
 
-    // Hotkey combinations (Ctrl+C, Alt+Tab, Win+Space, Win+R, etc.) reset buffer in strict queue order
+    // Hotkey combinations (Ctrl+C, Alt+Tab, Win+Space, Win+R, etc.) reset buffer in strict queue order;
+    // bare Ctrl/Alt modifier presses do not discard the active word or suggestion popup.
     if (isDown && (isCtrl || isAlt || isWin)) {
+        if (isBareModifier && !isWin) {
+            return CallNextHookEx(s_hKbdHook, nCode, wParam, lParam);
+        }
         if (s_instance && !s_isPaused.load(std::memory_order_relaxed)) {
             s_instance->PushResetEvent(true);
         }
         return CallNextHookEx(s_hKbdHook, nCode, wParam, lParam);
     }
 
-    // 4. Queue keydown events (excluding bare Shift) for asynchronous processing in worker thread
+    // 4. Queue keydown events (excluding bare modifiers) for asynchronous processing in worker thread
     if (isDown &&
-        pKbd->vkCode != VK_SHIFT && pKbd->vkCode != VK_LSHIFT && pKbd->vkCode != VK_RSHIFT &&
+        !isBareModifier && pKbd->vkCode != VK_LWIN && pKbd->vkCode != VK_RWIN &&
         !s_isPaused.load(std::memory_order_relaxed) && s_instance) {
         RawKeyEvent ev;
         ev.vkCode = pKbd->vkCode;
@@ -320,20 +454,42 @@ LRESULT CALLBACK HookManager::LowLevelKeyboardProc(int nCode, WPARAM wParam, LPA
         ev.flags = pKbd->flags;
         ev.isDown = true;
         ev.time = pKbd->time;
+        ev.enqueuedAtUs = Platform::GetCurrentTimeMicroseconds();
         ev.isShift = isShift;
         ev.isCtrl = isCtrl;
         ev.isAlt = isAlt;
         ev.isCapsLock = isCapsLock;
         ev.isReset = false;
+
+        LRESULT nextRes = CallNextHookEx(s_hKbdHook, nCode, wParam, lParam);
         s_instance->PushKeyEvent(ev);
+        return nextRes;
     }
 
     return CallNextHookEx(s_hKbdHook, nCode, wParam, lParam);
 }
 
+void HookManager::EnsureTriggerKeyDelivered(uint64_t enqueuedAtUs) const {
+    if (enqueuedAtUs == 0) return;
+
+    constexpr uint64_t kDeliveryWaitUs = 12000;
+    uint64_t deadlineUs = enqueuedAtUs + kDeliveryWaitUs;
+
+    for (int i = 0; i < 15; ++i) {
+        bool hookBusy = inKeyboardHook_.load(std::memory_order_acquire);
+        uint64_t nowUs = Platform::GetCurrentTimeMicroseconds();
+        if (!hookBusy && nowUs >= deadlineUs) {
+            break;
+        }
+        Sleep(2);
+    }
+}
+
 void HookManager::WorkerThreadLoop() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     Platform::PasswordGuard::Instance().Initialize();
+    Platform::CaretLocator::Instance().Initialize();
+    SpellEngine::Instance().Initialize();
 
     HANDLE handles[2] = { hStopEvent_, hKeyEvent_ };
 
@@ -344,7 +500,7 @@ void HookManager::WorkerThreadLoop() {
             break;
         }
 
-        // Drain key/reset queue BEFORE handling double-caps or toggle actions that depend on buffered words
+        // Drain key/reset queue BEFORE handling suggestion accept, double-caps, or toggle actions
         while (isRunning_.load()) {
             RawKeyEvent ev;
             {
@@ -359,6 +515,12 @@ void HookManager::WorkerThreadLoop() {
             ProcessKeyEvent(ev);
         }
 
+        // Process pending suggestion selection (via hotkey or popup click)
+        int acceptSlot = pendingAcceptSuggestion_.exchange(-1, std::memory_order_acquire);
+        if (acceptSlot >= 0) {
+            ProcessAcceptSuggestion(acceptSlot);
+        }
+
         // Apply per-app automatic layout rule on foreground window change
         if (foregroundChangedPending_.exchange(false, std::memory_order_acquire)) {
             HWND fgHwnd = pendingForegroundHwnd_.load(std::memory_order_acquire);
@@ -367,6 +529,8 @@ void HookManager::WorkerThreadLoop() {
 
         // Process pending Double-Caps Action (translate selection or last word)
         if (doubleCapsPending_.exchange(false, std::memory_order_acquire)) {
+            TextAssistant::Instance().Reset();
+            UI::SuggestionPopup::Instance().PostHide();
             LayoutEngine::Instance().ConvertSelectionOrLastWord();
             HWND fg = GetForegroundWindow();
             if (fg && onLayoutChanged_) {
@@ -390,9 +554,35 @@ void HookManager::WorkerThreadLoop() {
         }
     }
 
+    UI::SuggestionPopup::Instance().PostHide();
+    SpellEngine::Instance().Shutdown();
+    Platform::CaretLocator::Instance().Shutdown();
     LayoutEngine::Instance().ShutdownTsf();
     Platform::PasswordGuard::Instance().Shutdown();
     CoUninitialize();
+}
+
+void HookManager::ProcessAcceptSuggestion(int slotIndex) {
+    if (isPaused_.load(std::memory_order_relaxed)) return;
+
+    HWND fg = GetForegroundWindow();
+    if (!fg) return;
+
+    if (Platform::PasswordGuard::Instance().IsPasswordFocused()) {
+        UI::SuggestionPopup::Instance().PostHide();
+        return;
+    }
+
+    auto& cfgMgr = Config::ConfigManager::Instance();
+    bool isExcluded = false;
+    if (!cfgMgr.WordSuggestions() || !IsAssistAllowedForWindow(fg, cfgMgr, isExcluded)) {
+        UI::SuggestionPopup::Instance().PostHide();
+        return;
+    }
+
+    TextAssistConfig taCfg = BuildTextAssistConfig(cfgMgr);
+    TextAssistAction act = TextAssistant::Instance().AcceptSuggestion(slotIndex, taCfg);
+    ApplyTextAssistAction(fg, act);
 }
 
 void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
@@ -400,7 +590,9 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
 
     if (ev.isReset) {
         Detector::Instance().Reset();
+        TextAssistant::Instance().Reset();
         Platform::PasswordGuard::Instance().InvalidateCache();
+        UI::SuggestionPopup::Instance().PostHide();
         return;
     }
 
@@ -414,12 +606,16 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
     // Never auto-replace across focus-changing Tab presses
     if (ev.vkCode == VK_TAB) {
         Detector::Instance().Reset();
+        TextAssistant::Instance().Reset();
         Platform::PasswordGuard::Instance().InvalidateCache();
+        UI::SuggestionPopup::Instance().PostHide();
         return;
     }
 
     // Check Password Guard
     if (Platform::PasswordGuard::Instance().CheckAndUpdateFocus(fg)) {
+        TextAssistant::Instance().Reset();
+        UI::SuggestionPopup::Instance().PostHide();
         if (ev.vkCode == VK_RETURN) {
             Platform::PasswordGuard::Instance().InvalidateCache();
         }
@@ -427,8 +623,9 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
     }
 
     auto& cfgMgr = Config::ConfigManager::Instance();
-    std::wstring procName = Platform::GetProcessNameByHwnd(fg);
-    bool isExcluded = cfgMgr.IsProcessExcluded(procName);
+    bool isExcluded = false;
+    bool isAssistAllowed = IsAssistAllowedForWindow(fg, cfgMgr, isExcluded);
+    TextAssistConfig taCfg = BuildTextAssistConfig(cfgMgr);
 
     DWORD threadId = 0;
     Platform::ResolveFocusedWindow(fg, &threadId);
@@ -441,6 +638,13 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
     // Handle Backspace
     if (ev.vkCode == VK_BACK) {
         Detector::Instance().OnBackspace();
+        if (isAssistAllowed) {
+            TextAssistAction act = TextAssistant::Instance().OnBackspace(currentLang, taCfg);
+            ApplyTextAssistAction(fg, act);
+        } else {
+            TextAssistant::Instance().Reset();
+            UI::SuggestionPopup::Instance().PostHide();
+        }
         return;
     }
 
@@ -455,12 +659,24 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
             if (ev.isShift) {
                 // Shift+Enter inserts a soft newline in chat apps; do not replace with plain VK_RETURN
                 Detector::Instance().EvaluateWord(delimChar);
+                if (isAssistAllowed) {
+                    TextAssistAction act = TextAssistant::Instance().OnDelimiter(delimChar, true, currentLang, taCfg);
+                    ApplyTextAssistAction(fg, act);
+                } else {
+                    TextAssistant::Instance().Reset();
+                    UI::SuggestionPopup::Instance().PostHide();
+                }
                 return;
             }
         }
+
+        EnsureTriggerKeyDelivered(ev.enqueuedAtUs);
+
+        bool switchedLayout = false;
         if (cfgMgr.AutoSwitch() && !isExcluded) {
             DetectedSwitch sw = Detector::Instance().EvaluateWord(delimChar);
             if (sw.shouldSwitch) {
+                switchedLayout = true;
                 size_t eraseCount = sw.originalWord.length() + 1;
                 std::wstring replacement = sw.convertedWord + sw.delimiter;
 
@@ -473,10 +689,27 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
                     onLayoutChanged_(targetLang);
                 }
                 Detector::Instance().SetLastWord(sw.convertedWord, sw.delimiter);
+
+                if (isAssistAllowed) {
+                    TextAssistant::Instance().OnExternalWordReplaced(sw.convertedWord, sw.delimiter, taCfg);
+                } else {
+                    TextAssistant::Instance().Reset();
+                }
+                UI::SuggestionPopup::Instance().PostHide();
             }
         } else {
             // Still record lastWord_ on delimiter so explicit 2x Caps Lock works even with auto-switch off or excluded
             Detector::Instance().EvaluateWord(delimChar);
+        }
+
+        if (!switchedLayout) {
+            if (isAssistAllowed) {
+                TextAssistAction act = TextAssistant::Instance().OnDelimiter(delimChar, false, currentLang, taCfg);
+                ApplyTextAssistAction(fg, act);
+            } else {
+                TextAssistant::Instance().Reset();
+                UI::SuggestionPopup::Instance().PostHide();
+            }
         }
         return;
     }
@@ -497,11 +730,27 @@ void HookManager::ProcessKeyEvent(const RawKeyEvent& ev) {
         wchar_t ch = unicodeBuf[0];
         if (ch >= 32) {
             Detector::Instance().OnChar(ch);
+            if (isAssistAllowed) {
+                if (TextAssistant::Instance().NeedsDeliveryWaitForChar(ch)) {
+                    EnsureTriggerKeyDelivered(ev.enqueuedAtUs);
+                }
+                bool hasMore = HasPendingKeyEvents();
+                TextAssistAction act = TextAssistant::Instance().OnChar(
+                    ch, currentLang, ev.isShift, ev.isCapsLock, hasMore, taCfg);
+                ApplyTextAssistAction(fg, act);
+            } else {
+                TextAssistant::Instance().Reset();
+                UI::SuggestionPopup::Instance().PostHide();
+            }
         }
     }
 }
 
 void HookManager::ProcessForegroundChange(HWND hwnd) {
+    TextAssistant::Instance().Reset();
+    Platform::CaretLocator::Instance().ResetCache();
+    UI::SuggestionPopup::Instance().PostHide();
+
     if (!isRunning_.load(std::memory_order_relaxed) || isPaused_.load(std::memory_order_relaxed)) {
         return;
     }

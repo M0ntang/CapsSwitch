@@ -53,6 +53,30 @@ std::wstring ToLower(const std::wstring& str) {
     return result;
 }
 
+wchar_t ToUpperChar(wchar_t ch) {
+    if (ch >= L'a' && ch <= L'z') {
+        return static_cast<wchar_t>(ch - (L'a' - L'A'));
+    }
+    if (ch >= L'а' && ch <= L'я') {
+        return static_cast<wchar_t>(ch - (L'а' - L'А'));
+    }
+    if (ch == L'ё') {
+        return L'Ё';
+    }
+    if (ch >= 0x80) {
+        CharUpperBuffW(&ch, 1);
+    }
+    return ch;
+}
+
+std::wstring ToUpper(const std::wstring& str) {
+    std::wstring result = str;
+    for (wchar_t& ch : result) {
+        ch = ToUpperChar(ch);
+    }
+    return result;
+}
+
 std::string ToLower(const std::string& str) {
     std::string result = str;
     std::transform(result.begin(), result.end(), result.begin(),

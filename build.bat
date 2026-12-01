@@ -40,15 +40,19 @@ echo [2/3] Compiling CapsSwitch C++20 Sources (Release, -O3, -s, -static)...
     src\core\detector.cpp ^
     src\core\hook.cpp ^
     src\core\layout_engine.cpp ^
+    src\core\spell_engine.cpp ^
+    src\core\text_assistant.cpp ^
+    src\platform\caret_locator.cpp ^
     src\platform\password_guard.cpp ^
     src\platform\tray.cpp ^
     src\platform\win32_utils.cpp ^
     src\ui\fluent_menu.cpp ^
     src\ui\fluent_theme.cpp ^
     src\ui\settings_window.cpp ^
+    src\ui\suggestion_popup.cpp ^
     res\resource.o ^
     -o CapsSwitch.exe ^
-    -luser32 -lkernel32 -lgdi32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ldcomp -luxtheme -ldwmapi -lole32 -loleaut32 -luiautomationcore -lcomctl32 -lcomdlg32 -ladvapi32 -lshell32 -lpsapi -luuid
+    -luser32 -lkernel32 -lgdi32 -ld2d1 -ldwrite -ld3d11 -ldxgi -ldcomp -luxtheme -ldwmapi -lole32 -loleaut32 -loleacc -luiautomationcore -lcomctl32 -lcomdlg32 -ladvapi32 -lshell32 -lpsapi -luuid
 
 if %errorlevel% neq 0 (
     echo [ERROR] Build failed.

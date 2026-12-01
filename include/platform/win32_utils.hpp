@@ -12,6 +12,8 @@ std::wstring Utf8ToWide(const std::string& str);
 std::string WideToUtf8(const std::wstring& wstr);
 wchar_t ToLowerChar(wchar_t ch);
 std::wstring ToLower(const std::wstring& str);
+wchar_t ToUpperChar(wchar_t ch);
+std::wstring ToUpper(const std::wstring& str);
 std::string ToLower(const std::string& str);
 
 // Window and Process helpers

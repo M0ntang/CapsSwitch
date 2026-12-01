@@ -13,9 +13,10 @@ namespace UI {
 
 enum class SettingsTab {
     General = 0,
-    AppLayouts = 1,
-    Dictionary = 2,
-    Exclusions = 3
+    Autocorrect = 1,
+    AppLayouts = 2,
+    Dictionary = 3,
+    Exclusions = 4
 };
 
 struct FluentTextInput {
@@ -76,9 +77,12 @@ private:
     void DrawCaptionButtons(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush);
     void DrawPageHeader(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
     void DrawGeneralPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
+    void DrawAutocorrectPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
     void DrawAppLayoutsPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
     void DrawDictionaryPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
     void DrawExclusionsPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha);
+    void DrawToggleSwitch(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush,
+        const D2D1_RECT_F& rowRc, float tAnim, float hoverAnim, float pressAnim, float alpha);
     void DrawTextInput(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, FluentTextInput& input, float offsetY, float alpha);
     void DrawFluentButton(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush,
         const D2D1_RECT_F& rc, const std::wstring& label, FluentIcon icon, bool primary, float hoverAnim, bool pressed, float alpha);
@@ -93,6 +97,7 @@ private:
     void TriggerSavedToast();
     void TogglePause();
     void ShowAppPickerMenu(const D2D1_RECT_F& anchorDip, bool forAppLayouts);
+    void ShowHotkeyPickerMenu(const D2D1_RECT_F& anchorDip);
     void AddAppLayoutFromInput();
     void AddDictWordFromInput();
     void AddExclusionFromInput();
@@ -120,6 +125,7 @@ private:
         BtnClose,
         ThemeToggle,
         NavGeneral,
+        NavAutocorrect,
         NavAppLayouts,
         NavDictionary,
         NavExclusions,
@@ -130,6 +136,11 @@ private:
         ToggleRow3,
         ToggleRow4,
         ToggleRow5,
+        AcToggleRow0,
+        AcToggleRow1,
+        AcToggleRow2,
+        AcToggleRow3,
+        AcHotkeyBtn,
         AppInput,
         AppPickBtn,
         AppLangEn,
@@ -197,7 +208,13 @@ private:
     float togglePress_[6] = {};
     float rowHover_[6] = {};
 
-    float navHover_[4] = {};
+    float acToggleAnim_[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+    float acToggleHover_[4] = {};
+    float acTogglePress_[4] = {};
+    float acRowHover_[4] = {};
+    float btnHotkeyHover_ = 0.0f;
+
+    float navHover_[5] = {};
     float pageTransition_ = 1.0f;
     int pageDir_ = 1;
 

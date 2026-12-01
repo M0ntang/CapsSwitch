@@ -44,7 +44,12 @@ enum class FluentIcon {
     CheckCircle,
     Swap,
     Moon,
-    Sun
+    Sun,
+    SpellCheck,
+    SpaceBar,
+    AutoCap,
+    Suggestions,
+    Keyboard
 };
 
 struct FluentPalette {

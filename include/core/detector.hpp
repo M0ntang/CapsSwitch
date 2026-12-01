@@ -40,24 +40,26 @@ public:
     DetectedSwitch CheckImmediate();
 
     std::wstring GetCurrentBuffer() const;
+    void SetCurrentBuffer(const std::wstring& buf);
     std::wstring GetLastWordOrCurrent() const;
     wchar_t GetLastDelimiter() const;
     void SetLastWord(const std::wstring& word, wchar_t delim);
+
+    bool IsImpossibleRussian(const std::wstring& word) const;
+    bool IsImpossibleEnglish(const std::wstring& word) const;
+    bool IsCommonRussianWord(const std::wstring& word) const;
+    bool IsCommonEnglishWord(const std::wstring& word) const;
+    bool ShouldTreatEnPunctAsLayoutLetter(const std::wstring& currentWord, wchar_t punctCh);
 
 private:
     Detector();
 
     // Linguistic checks
-    bool IsImpossibleRussian(const std::wstring& word) const;
-    bool IsImpossibleEnglish(const std::wstring& word) const;
     bool HasRussianVowels(const std::wstring& word) const;
     bool HasEnglishVowels(const std::wstring& word) const;
     bool MatchesRussianMorphology(const std::wstring& word) const;
     bool IsEnglishContractionOrPossessive(const std::wstring& lower) const;
 
-    // Dictionary lookups
-    bool IsCommonRussianWord(const std::wstring& word) const;
-    bool IsCommonEnglishWord(const std::wstring& word) const;
     void SyncCustomDictionaryLocked();
 
     mutable std::mutex mutex_;

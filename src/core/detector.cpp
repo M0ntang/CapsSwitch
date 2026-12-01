@@ -224,6 +224,11 @@ std::wstring Detector::GetCurrentBuffer() const {
     return currentBuffer_;
 }
 
+void Detector::SetCurrentBuffer(const std::wstring& buf) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    currentBuffer_ = buf;
+}
+
 std::wstring Detector::GetLastWordOrCurrent() const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!currentBuffer_.empty()) {
@@ -442,6 +447,57 @@ bool Detector::IsCommonRussianWord(const std::wstring& word) const {
 
 bool Detector::IsCommonEnglishWord(const std::wstring& word) const {
     return s_commonEnWords.find(Platform::ToLower(word)) != s_commonEnWords.end();
+}
+
+bool Detector::ShouldTreatEnPunctAsLayoutLetter(const std::wstring& currentWord, wchar_t punctCh) {
+    if (currentWord.empty()) return false;
+    if (punctCh != L',' && punctCh != L'.' && punctCh != L';' && punctCh != L':') {
+        return false;
+    }
+
+    std::wstring lower = Platform::ToLower(currentWord);
+    bool hasLatin = false;
+    bool hasMappedPunct = false;
+    for (wchar_t ch : lower) {
+        if (IsLatinLetter(ch)) {
+            hasLatin = true;
+        } else if (IsEnMappedLetterPunct(ch)) {
+            hasMappedPunct = true;
+        } else {
+            return false;
+        }
+    }
+    if (!hasLatin && !hasMappedPunct) return false;
+
+    std::lock_guard<std::mutex> lock(mutex_);
+    SyncCustomDictionaryLocked();
+
+    if (customEnProtected_.count(lower)) {
+        return false;
+    }
+    if (IsCommonEnglishWord(lower) || IsEnglishContractionOrPossessive(lower)) {
+        return false;
+    }
+
+    std::wstring combined = lower + punctCh;
+    if (customEnToRuTriggers_.count(combined)) {
+        return true;
+    }
+    for (const auto& trig : customEnToRuTriggers_) {
+        if (trig.size() >= combined.size() && trig.compare(0, combined.size(), combined) == 0) {
+            return true;
+        }
+    }
+
+    if (hasMappedPunct || IsImpossibleEnglish(lower)) {
+        return true;
+    }
+
+    if (lower.size() == 1 && lower != L"a" && lower != L"i") {
+        return true;
+    }
+
+    return false;
 }
 
 void Detector::SyncCustomDictionaryLocked() {

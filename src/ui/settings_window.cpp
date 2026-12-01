@@ -1,9 +1,12 @@
 #include "ui/settings_window.hpp"
 #include "core/hook.hpp"
 #include "core/layout_engine.hpp"
+#include "core/spell_engine.hpp"
+#include "core/suggestion_hotkey.hpp"
 #include "platform/tray.hpp"
 #include "platform/win32_utils.hpp"
 #include "ui/fluent_menu.hpp"
+#include "ui/suggestion_popup.hpp"
 #include <commdlg.h>
 #include <windowsx.h>
 #include <algorithm>
@@ -56,6 +59,7 @@ constexpr UINT WM_SETTINGS_STATUS_SYNC = WM_APP + 201;
 
 constexpr UINT ID_PICKER_PROC_BASE = 4000;
 constexpr UINT ID_PICKER_BROWSE = 4999;
+constexpr UINT ID_HOTKEY_PRESET_BASE = 5100;
 
 namespace {
 
@@ -83,6 +87,15 @@ D2D1_RECT_F RcFooterPauseBtn() {
 D2D1_RECT_F RcToggleRow(int idx) {
     float y = (idx < 4) ? (SEC1_ROW0_Y + idx * ROW_H) : (SEC2_ROW0_Y + (idx - 4) * ROW_H);
     return D2D1::RectF(WORK_PAD_X - 8.0f, y, WORK_RIGHT + 8.0f, y + ROW_H);
+}
+
+D2D1_RECT_F RcAcToggleRow(int idx) {
+    float y = 162.0f + idx * ROW_H;
+    return D2D1::RectF(WORK_PAD_X - 8.0f, y, WORK_RIGHT + 8.0f, y + ROW_H);
+}
+
+D2D1_RECT_F RcAcHotkeyBtn() {
+    return D2D1::RectF(WORK_RIGHT - 178.0f, 402.0f, WORK_RIGHT, 436.0f);
 }
 
 D2D1_RECT_F RcAppInput()  { return D2D1::RectF(WORK_PAD_X, TOOLBAR_Y, WORK_PAD_X + 174.0f, TOOLBAR_Y + TOOLBAR_H); }
@@ -233,6 +246,10 @@ void SettingsWindow::RefreshSnapshot(bool snapAnimations) {
         toggleAnim_[3] = cfg_.doubleCapsConvert ? 1.0f : 0.0f;
         toggleAnim_[4] = cfg_.passwordGuard ? 1.0f : 0.0f;
         toggleAnim_[5] = cfg_.autostart ? 1.0f : 0.0f;
+        acToggleAnim_[0] = cfg_.autoSpacePunctuation ? 1.0f : 0.0f;
+        acToggleAnim_[1] = cfg_.autoCapitalize ? 1.0f : 0.0f;
+        acToggleAnim_[2] = cfg_.autoCorrectWords ? 1.0f : 0.0f;
+        acToggleAnim_[3] = cfg_.wordSuggestions ? 1.0f : 0.0f;
         statusPausedAnim_ = livePaused_ ? 1.0f : 0.0f;
         langChipRuAnim_ = liveIsRu_ ? 1.0f : 0.0f;
         langSelectorAnim_ = (selectedAppLayout_ == Config::AppLayout::Russian) ? 1.0f : 0.0f;
@@ -476,7 +493,22 @@ void SettingsWindow::TickAnimations(float dt) {
         animTo(togglePress_[i], rowPrs ? 1.0f : 0.0f, 40.0f);
     }
 
+    const bool acTargets[4] = {
+        cfg_.autoSpacePunctuation, cfg_.autoCapitalize, cfg_.autoCorrectWords, cfg_.wordSuggestions
+    };
     for (int i = 0; i < 4; ++i) {
+        animTo(acToggleAnim_[i], acTargets[i] ? 1.0f : 0.0f, 34.0f);
+
+        bool rowHov = (activeTab_ == SettingsTab::Autocorrect &&
+            hovered_.zone == static_cast<HitZone>(static_cast<int>(HitZone::AcToggleRow0) + i));
+        bool rowPrs = (activeTab_ == SettingsTab::Autocorrect &&
+            pressed_.zone == static_cast<HitZone>(static_cast<int>(HitZone::AcToggleRow0) + i));
+        animTo(acRowHover_[i], rowHov ? 1.0f : 0.0f, 38.0f);
+        animTo(acToggleHover_[i], rowHov ? 1.0f : 0.0f, 38.0f);
+        animTo(acTogglePress_[i], rowPrs ? 1.0f : 0.0f, 40.0f);
+    }
+
+    for (int i = 0; i < 5; ++i) {
         bool nHov = (hovered_.zone == static_cast<HitZone>(static_cast<int>(HitZone::NavGeneral) + i));
         animTo(navHover_[i], nHov ? 1.0f : 0.0f, 38.0f);
     }
@@ -499,6 +531,7 @@ void SettingsWindow::TickAnimations(float dt) {
     bool addHov = (hovered_.zone == HitZone::AppAddBtn || hovered_.zone == HitZone::DictAddBtn || hovered_.zone == HitZone::ExclAddBtn);
     animTo(btnPickHover_, pickHov ? 1.0f : 0.0f, 38.0f);
     animTo(btnAddHover_, addHov ? 1.0f : 0.0f, 38.0f);
+    animTo(btnHotkeyHover_, hovered_.zone == HitZone::AcHotkeyBtn ? 1.0f : 0.0f, 38.0f);
 
     animTo(appInput_.focusAnim, appInput_.focused ? 1.0f : 0.0f, 38.0f);
     animTo(appInput_.hoverAnim, appInput_.hovered ? 1.0f : 0.0f, 38.0f);
@@ -602,6 +635,53 @@ void SettingsWindow::ShowAppPickerMenu(const D2D1_RECT_F& anchorDip, bool forApp
             target.caretPhase = 0.0f;
             EnsureInputCaretVisible(target);
             EnsureAnimationRunning();
+            RequestRedraw();
+        }
+    }, darkMode_ ? 1 : 0, false);
+}
+
+void SettingsWindow::ShowHotkeyPickerMenu(const D2D1_RECT_F& anchorDip) {
+    static constexpr Config::SuggestionHotkey kPresets[6] = {
+        Config::SuggestionHotkey::Ctrl123,
+        Config::SuggestionHotkey::Alt123,
+        Config::SuggestionHotkey::CtrlShift123,
+        Config::SuggestionHotkey::CtrlAlt123,
+        Config::SuggestionHotkey::F1F2F3,
+        Config::SuggestionHotkey::AltQWE
+    };
+
+    std::vector<FluentMenuItem> items;
+    items.reserve(6);
+    for (int i = 0; i < 6; ++i) {
+        FluentIcon ico = (cfg_.suggestionHotkey == kPresets[i]) ? FluentIcon::Check : FluentIcon::None;
+        items.push_back({
+            ID_HOTKEY_PRESET_BASE + static_cast<UINT>(i),
+            Core::GetSuggestionHotkeyDisplayName(kPresets[i]),
+            L"",
+            ico,
+            false,
+            false,
+            false
+        });
+    }
+
+    float scale = dpi_ / 96.0f;
+    POINT pt = {
+        static_cast<LONG>(std::round(anchorDip.left * scale)),
+        static_cast<LONG>(std::round((anchorDip.bottom + 4.0f) * scale))
+    };
+    ClientToScreen(hWnd_, &pt);
+
+    FluentMenu::Instance().Show(hWnd_, pt, false, items, [this](UINT cmd) {
+        if (cmd >= ID_HOTKEY_PRESET_BASE && cmd < ID_HOTKEY_PRESET_BASE + 6) {
+            int idx = static_cast<int>(cmd - ID_HOTKEY_PRESET_BASE);
+            Config::SuggestionHotkey chosen = kPresets[idx];
+            Config::ConfigManager::Instance().Update([chosen](Config::AppConfig& cfg) {
+                cfg.suggestionHotkey = chosen;
+            });
+            Config::ConfigManager::Instance().Save();
+            RefreshSnapshot(false);
+            TriggerSavedToast();
             RequestRedraw();
         }
     }, darkMode_ ? 1 : 0, false);
@@ -948,9 +1028,10 @@ SettingsWindow::HitResult SettingsWindow::HitTest(float dipX, float dipY) const 
     if (PointInRectF(RcThemeToggle(), dipX, dipY))    return { HitZone::ThemeToggle, -1 };
 
     if (PointInRectF(RcNavItem(0), dipX, dipY))       return { HitZone::NavGeneral, -1 };
-    if (PointInRectF(RcNavItem(1), dipX, dipY))       return { HitZone::NavAppLayouts, -1 };
-    if (PointInRectF(RcNavItem(2), dipX, dipY))       return { HitZone::NavDictionary, -1 };
-    if (PointInRectF(RcNavItem(3), dipX, dipY))       return { HitZone::NavExclusions, -1 };
+    if (PointInRectF(RcNavItem(1), dipX, dipY))       return { HitZone::NavAutocorrect, -1 };
+    if (PointInRectF(RcNavItem(2), dipX, dipY))       return { HitZone::NavAppLayouts, -1 };
+    if (PointInRectF(RcNavItem(3), dipX, dipY))       return { HitZone::NavDictionary, -1 };
+    if (PointInRectF(RcNavItem(4), dipX, dipY))       return { HitZone::NavExclusions, -1 };
     if (PointInRectF(RcFooterPauseBtn(), dipX, dipY)) return { HitZone::FooterPauseBtn, -1 };
 
     if (activeTab_ == SettingsTab::General) {
@@ -958,6 +1039,15 @@ SettingsWindow::HitResult SettingsWindow::HitTest(float dipX, float dipY) const 
             if (PointInRectF(RcToggleRow(i), dipX, dipY)) {
                 return { static_cast<HitZone>(static_cast<int>(HitZone::ToggleRow0) + i), i };
             }
+        }
+    } else if (activeTab_ == SettingsTab::Autocorrect) {
+        for (int i = 0; i < 4; ++i) {
+            if (PointInRectF(RcAcToggleRow(i), dipX, dipY)) {
+                return { static_cast<HitZone>(static_cast<int>(HitZone::AcToggleRow0) + i), i };
+            }
+        }
+        if (PointInRectF(RcAcHotkeyBtn(), dipX, dipY)) {
+            return { HitZone::AcHotkeyBtn, -1 };
         }
     } else if (activeTab_ == SettingsTab::AppLayouts) {
         if (PointInRectF(RcAppInput(), dipX, dipY))  return { HitZone::AppInput, -1 };
@@ -1148,6 +1238,9 @@ void SettingsWindow::HandleMouseUp(float dipX, float dipY) {
     case HitZone::NavGeneral:
         SwitchTab(SettingsTab::General);
         return;
+    case HitZone::NavAutocorrect:
+        SwitchTab(SettingsTab::Autocorrect);
+        return;
     case HitZone::NavAppLayouts:
         SwitchTab(SettingsTab::AppLayouts);
         return;
@@ -1181,6 +1274,29 @@ void SettingsWindow::HandleMouseUp(float dipX, float dipY) {
         RequestRedraw();
         return;
     }
+    case HitZone::AcToggleRow0:
+    case HitZone::AcToggleRow1:
+    case HitZone::AcToggleRow2:
+    case HitZone::AcToggleRow3: {
+        int idx = hit.index;
+        Config::ConfigManager::Instance().Update([idx](Config::AppConfig& cfg) {
+            if (idx == 0) cfg.autoSpacePunctuation = !cfg.autoSpacePunctuation;
+            else if (idx == 1) cfg.autoCapitalize = !cfg.autoCapitalize;
+            else if (idx == 2) cfg.autoCorrectWords = !cfg.autoCorrectWords;
+            else if (idx == 3) cfg.wordSuggestions = !cfg.wordSuggestions;
+        });
+        if (!Config::ConfigManager::Instance().WordSuggestions()) {
+            UI::SuggestionPopup::Instance().PostHide();
+        }
+        Config::ConfigManager::Instance().Save();
+        RefreshSnapshot(false);
+        TriggerSavedToast();
+        RequestRedraw();
+        return;
+    }
+    case HitZone::AcHotkeyBtn:
+        ShowHotkeyPickerMenu(RcAcHotkeyBtn());
+        return;
     case HitZone::AppPickBtn:
         ShowAppPickerMenu(RcAppPick(), true);
         return;
@@ -1293,14 +1409,15 @@ void SettingsWindow::DrawNavigationRail(ID2D1RenderTarget* rt, const FluentPalet
         const wchar_t* label;
         int count;
     };
-    const NavDef navs[4] = {
+    const NavDef navs[5] = {
         { FluentIcon::Overview, L"Обзор", -1 },
+        { FluentIcon::SpellCheck, L"Автоисправление", -1 },
         { FluentIcon::Apps, L"Приложения", static_cast<int>(cfg_.appLayouts.size()) },
         { FluentIcon::Book, L"Словарь", static_cast<int>(cfg_.wordDictionary.size()) },
         { FluentIcon::Block, L"Исключения", static_cast<int>(cfg_.exclusions.size()) }
     };
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 5; ++i) {
         D2D1_RECT_F rc = RcNavItem(i);
         bool selected = (static_cast<int>(activeTab_) == i);
         float hov = navHover_[i];
@@ -1414,7 +1531,8 @@ void SettingsWindow::DrawCaptionButtons(ID2D1RenderTarget* rt, const FluentPalet
 
 void SettingsWindow::DrawPageHeader(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha) {
     const wchar_t* title = L"Обзор";
-    if (activeTab_ == SettingsTab::AppLayouts) title = L"Приложения";
+    if (activeTab_ == SettingsTab::Autocorrect) title = L"Автоисправление";
+    else if (activeTab_ == SettingsTab::AppLayouts) title = L"Приложения";
     else if (activeTab_ == SettingsTab::Dictionary) title = L"Словарь";
     else if (activeTab_ == SettingsTab::Exclusions) title = L"Исключения";
 
@@ -1546,31 +1664,215 @@ void SettingsWindow::DrawGeneralPage(ID2D1RenderTarget* rt, const FluentPalette&
                 D2D1::RectF(WORK_PAD_X + 32.0f, rc.top + 26.0f, WORK_RIGHT - 56.0f, rc.top + 43.0f), brush);
         }
 
-        // Clean 38x20 ToggleSwitch without text label
-        float pillW = 38.0f;
-        float pillH = 20.0f;
-        float pillX = WORK_RIGHT - pillW;
-        float pillY = (rc.top + rc.bottom - pillH) * 0.5f;
-        D2D1_RECT_F pillRc = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
+        DrawToggleSwitch(rt, pal, brush, rc, tAnim, toggleHover_[i], prs, alpha);
+    }
+}
 
-        D2D1_COLOR_F trackCol = LerpColor(pal.toggleOffTrack, LerpColor(pal.toggleOnTrack, pal.toggleOnHover, toggleHover_[i]), tAnim);
-        brush->SetColor(FadeColor(trackCol, alpha));
-        rt->FillRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f, 10.0f), brush);
+void SettingsWindow::DrawToggleSwitch(
+    ID2D1RenderTarget* rt,
+    const FluentPalette& pal,
+    ID2D1SolidColorBrush* brush,
+    const D2D1_RECT_F& rowRc,
+    float tAnim,
+    float hoverAnim,
+    float pressAnim,
+    float alpha
+) {
+    float pillW = 38.0f;
+    float pillH = 20.0f;
+    float pillX = WORK_RIGHT - pillW;
+    float pillY = (rowRc.top + rowRc.bottom - pillH) * 0.5f;
+    D2D1_RECT_F pillRc = D2D1::RectF(pillX, pillY, pillX + pillW, pillY + pillH);
 
-        if (tAnim < 0.99f) {
-            brush->SetColor(FadeColor(pal.toggleOffBorder, (1.0f - tAnim) * alpha));
-            rt->DrawRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f, 10.0f), brush, 1.15f);
+    D2D1_COLOR_F trackCol = LerpColor(pal.toggleOffTrack, LerpColor(pal.toggleOnTrack, pal.toggleOnHover, hoverAnim), tAnim);
+    brush->SetColor(FadeColor(trackCol, alpha));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f, 10.0f), brush);
+
+    if (tAnim < 0.99f) {
+        brush->SetColor(FadeColor(pal.toggleOffBorder, (1.0f - tAnim) * alpha));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(pillRc, 10.0f, 10.0f), brush, 1.15f);
+    }
+
+    float knobD = 12.0f + 1.0f * hoverAnim - 0.8f * pressAnim;
+    float knobW = knobD + 2.0f * pressAnim;
+    float knobX = Lerp(pillX + 4.0f, pillX + pillW - 4.0f - knobW, tAnim);
+    float knobY = pillY + (pillH - knobD) * 0.5f;
+    brush->SetColor(FadeColor(LerpColor(pal.toggleOffKnob, pal.toggleOnKnob, tAnim), alpha));
+    rt->FillRoundedRectangle(
+        D2D1::RoundedRect(D2D1::RectF(knobX, knobY, knobX + knobW, knobY + knobD), knobD * 0.5f, knobD * 0.5f),
+        brush
+    );
+}
+
+void SettingsWindow::DrawAutocorrectPage(ID2D1RenderTarget* rt, const FluentPalette& pal, ID2D1SolidColorBrush* brush, float offsetY, float alpha) {
+    // 1. Feature Banner
+    D2D1_RECT_F bannerRc = ShiftRectY(D2D1::RectF(WORK_PAD_X, 74.0f, WORK_RIGHT, 126.0f), offsetY);
+    brush->SetColor(FadeColor(pal.bannerBg, alpha));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(bannerRc, 10.0f, 10.0f), brush);
+
+    D2D1_RECT_F sqRc = D2D1::RectF(bannerRc.left + 14.0f, bannerRc.top + 8.0f, bannerRc.left + 50.0f, bannerRc.top + 44.0f);
+    brush->SetColor(FadeColor(pal.bannerIconBoxBg, alpha));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(sqRc, 8.0f, 8.0f), brush);
+    brush->SetColor(FadeColor(pal.borderSubtle, alpha));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(sqRc, 8.0f, 8.0f), brush, 1.0f);
+
+    DrawFluentIcon(rt, FluentIcon::SpellCheck,
+        D2D1::RectF(sqRc.left + 10.0f, sqRc.top + 10.0f, sqRc.right - 10.0f, sqRc.bottom - 10.0f),
+        FadeColor(pal.navSelectedFg, alpha), 1.5f, brush);
+
+    int acActiveCount = (cfg_.autoSpacePunctuation ? 1 : 0) + (cfg_.autoCapitalize ? 1 : 0)
+        + (cfg_.autoCorrectWords ? 1 : 0) + (cfg_.wordSuggestions ? 1 : 0);
+
+    if (fmtRowTitle_) {
+        const wchar_t* title = L"Умный ввод (Android / iOS)";
+        brush->SetColor(WithAlpha(pal.textPrimary, alpha));
+        rt->DrawText(title, static_cast<UINT32>(wcslen(title)), fmtRowTitle_,
+            D2D1::RectF(bannerRc.left + 64.0f, bannerRc.top + 8.0f, bannerRc.right - 88.0f, bannerRc.top + 27.0f), brush);
+    }
+    if (fmtRowSub_) {
+        std::wstring sub = L"Активно функций: " + std::to_wstring(acActiveCount) + L" из 4";
+        brush->SetColor(FadeColor(pal.textSecondary, alpha));
+        rt->DrawText(sub.c_str(), static_cast<UINT32>(sub.size()), fmtRowSub_,
+            D2D1::RectF(bannerRc.left + 64.0f, bannerRc.top + 27.0f, bannerRc.right - 88.0f, bannerRc.top + 45.0f), brush);
+    }
+
+    auto& spell = Core::SpellEngine::Instance();
+    bool hasRu = spell.HasRussianSystemSpellcheck();
+    bool hasEn = spell.HasEnglishSystemSpellcheck();
+    std::wstring dictLabel = (hasRu && hasEn) ? L"RU · EN" : (hasRu ? L"RU" : (hasEn ? L"EN" : L"Встроен."));
+    D2D1_RECT_F badgeRc = D2D1::RectF(bannerRc.right - 82.0f, bannerRc.top + 14.0f, bannerRc.right - 14.0f, bannerRc.top + 38.0f);
+    brush->SetColor(FadeColor(pal.bannerIconBoxBg, alpha));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(badgeRc, 6.0f, 6.0f), brush);
+    brush->SetColor(FadeColor(pal.borderSubtle, alpha));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(badgeRc, 6.0f, 6.0f), brush, 1.0f);
+    if (fmtBadge_) {
+        brush->SetColor(WithAlpha(pal.navSelectedFg, alpha));
+        rt->DrawText(dictLabel.c_str(), static_cast<UINT32>(dictLabel.size()), fmtBadge_, badgeRc, brush);
+    }
+
+    // 2. Section headings
+    if (fmtGroupLabel_) {
+        brush->SetColor(WithAlpha(pal.textPrimary, alpha));
+        rt->DrawText(L"Функции ввода", 13, fmtGroupLabel_,
+            ShiftRectY(D2D1::RectF(WORK_PAD_X, 138.0f, WORK_RIGHT, 160.0f), offsetY), brush);
+        rt->DrawText(L"Выбор подсказки", 15, fmtGroupLabel_,
+            ShiftRectY(D2D1::RectF(WORK_PAD_X, 368.0f, WORK_RIGHT, 390.0f), offsetY), brush);
+    }
+
+    // 3. 4 Autocorrect toggle rows
+    struct AcRowDef {
+        FluentIcon icon;
+        const wchar_t* title;
+        const wchar_t* subtitle;
+    };
+    const AcRowDef acRows[4] = {
+        { FluentIcon::SpaceBar, L"Автопробел после знаков препинания",
+          L"Пробел после , . ! ? ; : с защитой чисел и ссылок" },
+        { FluentIcon::AutoCap, L"Автоматическая большая буква",
+          L"Заглавная буква в начале предложения и новой строки" },
+        { FluentIcon::SpellCheck, L"Автоисправление слов",
+          L"Исправление опечаток в русских и английских словах" },
+        { FluentIcon::Suggestions, L"Подсказки из трёх слов под курсором",
+          L"Меню в стиле Windows с быстрым выбором варианта" }
+    };
+
+    for (int i = 0; i < 4; ++i) {
+        D2D1_RECT_F rc = ShiftRectY(RcAcToggleRow(i), offsetY);
+        float hov = acRowHover_[i];
+        float prs = acTogglePress_[i];
+
+        if (hov > 0.01f || prs > 0.01f) {
+            D2D1_RECT_F hovRc = D2D1::RectF(WORK_PAD_X - 8.0f, rc.top + 2.0f, WORK_RIGHT + 8.0f, rc.bottom - 2.0f);
+            D2D1_COLOR_F hovCol = LerpColor(pal.rowHoverBg, pal.rowPressedBg, prs);
+            brush->SetColor(FadeColor(hovCol, (std::max)(hov, prs) * alpha));
+            rt->FillRoundedRectangle(D2D1::RoundedRect(hovRc, 8.0f, 8.0f), brush);
         }
 
-        float knobD = 12.0f + 1.0f * toggleHover_[i] - 0.8f * prs;
-        float knobW = knobD + 2.0f * prs;
-        float knobX = Lerp(pillX + 4.0f, pillX + pillW - 4.0f - knobW, tAnim);
-        float knobY = pillY + (pillH - knobD) * 0.5f;
-        brush->SetColor(FadeColor(LerpColor(pal.toggleOffKnob, pal.toggleOnKnob, tAnim), alpha));
-        rt->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(knobX, knobY, knobX + knobW, knobY + knobD), knobD * 0.5f, knobD * 0.5f),
-            brush
-        );
+        if (i < 3) {
+            brush->SetColor(FadeColor(pal.divider, alpha));
+            rt->DrawLine(D2D1::Point2F(WORK_PAD_X, rc.bottom), D2D1::Point2F(WORK_RIGHT, rc.bottom), brush, 1.0f);
+        }
+
+        D2D1_COLOR_F iconCol = LerpColor(pal.textSecondary, pal.textPrimary, hov * 0.6f);
+        DrawFluentIcon(rt, acRows[i].icon,
+            D2D1::RectF(WORK_PAD_X + 2.0f, rc.top + 16.0f, WORK_PAD_X + 18.0f, rc.top + 32.0f),
+            FadeColor(iconCol, alpha), 1.4f, brush);
+
+        if (fmtRowTitle_) {
+            brush->SetColor(WithAlpha(pal.textPrimary, alpha));
+            rt->DrawText(acRows[i].title, static_cast<UINT32>(wcslen(acRows[i].title)), fmtRowTitle_,
+                D2D1::RectF(WORK_PAD_X + 32.0f, rc.top + 6.0f, WORK_RIGHT - 56.0f, rc.top + 25.0f), brush);
+        }
+        if (fmtRowSub_) {
+            brush->SetColor(FadeColor(pal.textSecondary, alpha));
+            rt->DrawText(acRows[i].subtitle, static_cast<UINT32>(wcslen(acRows[i].subtitle)), fmtRowSub_,
+                D2D1::RectF(WORK_PAD_X + 32.0f, rc.top + 26.0f, WORK_RIGHT - 56.0f, rc.top + 43.0f), brush);
+        }
+
+        DrawToggleSwitch(rt, pal, brush, rc, acToggleAnim_[i], acToggleHover_[i], prs, alpha);
+    }
+
+    // 4. Suggestion hotkey selector row
+    D2D1_RECT_F hkRowRc = ShiftRectY(D2D1::RectF(WORK_PAD_X - 8.0f, 394.0f, WORK_RIGHT + 8.0f, 444.0f), offsetY);
+    DrawFluentIcon(rt, FluentIcon::Keyboard,
+        D2D1::RectF(WORK_PAD_X + 2.0f, hkRowRc.top + 17.0f, WORK_PAD_X + 18.0f, hkRowRc.top + 33.0f),
+        FadeColor(pal.textSecondary, alpha), 1.4f, brush);
+
+    if (fmtRowTitle_) {
+        const wchar_t* hkTitle = L"Горячая клавиша";
+        brush->SetColor(WithAlpha(pal.textPrimary, alpha));
+        rt->DrawText(hkTitle, static_cast<UINT32>(wcslen(hkTitle)), fmtRowTitle_,
+            D2D1::RectF(WORK_PAD_X + 32.0f, hkRowRc.top + 7.0f, WORK_RIGHT - 186.0f, hkRowRc.top + 26.0f), brush);
+    }
+    if (fmtRowSub_) {
+        const wchar_t* hkSub = L"Выбор слова (или клик мышью)";
+        brush->SetColor(FadeColor(pal.textSecondary, alpha));
+        rt->DrawText(hkSub, static_cast<UINT32>(wcslen(hkSub)), fmtRowSub_,
+            D2D1::RectF(WORK_PAD_X + 32.0f, hkRowRc.top + 27.0f, WORK_RIGHT - 186.0f, hkRowRc.top + 44.0f), brush);
+    }
+
+    DrawFluentButton(
+        rt, pal, brush,
+        ShiftRectY(RcAcHotkeyBtn(), offsetY),
+        Core::GetSuggestionHotkeyDisplayName(cfg_.suggestionHotkey),
+        FluentIcon::ChevronDown,
+        false,
+        hovered_.zone == HitZone::AcHotkeyBtn ? btnHotkeyHover_ : 0.0f,
+        pressed_.zone == HitZone::AcHotkeyBtn,
+        alpha
+    );
+
+    // 5. Compact live context-menu shortcut preview card
+    D2D1_RECT_F previewRc = ShiftRectY(D2D1::RectF(WORK_PAD_X, 456.0f, WORK_RIGHT, 512.0f), offsetY);
+    brush->SetColor(FadeColor(pal.cardBg, alpha));
+    rt->FillRoundedRectangle(D2D1::RoundedRect(previewRc, 8.0f, 8.0f), brush);
+    brush->SetColor(FadeColor(pal.borderSubtle, alpha));
+    rt->DrawRoundedRectangle(D2D1::RoundedRect(previewRc, 8.0f, 8.0f), brush, 1.0f);
+
+    static constexpr const wchar_t* kPreviewWords[3] = { L"привет", L"пример", L"просто" };
+    float chipGap = 8.0f;
+    float chipW = ((previewRc.right - previewRc.left) - 16.0f - chipGap * 2.0f) / 3.0f;
+    for (int i = 0; i < 3; ++i) {
+        float cx1 = previewRc.left + 8.0f + i * (chipW + chipGap);
+        D2D1_RECT_F chipRc = D2D1::RectF(cx1, previewRc.top + 10.0f, cx1 + chipW, previewRc.bottom - 10.0f);
+        brush->SetColor(FadeColor(i == 0 ? pal.rowHoverBg : pal.inputBg, alpha));
+        rt->FillRoundedRectangle(D2D1::RoundedRect(chipRc, 5.0f, 5.0f), brush);
+        brush->SetColor(FadeColor(pal.borderSubtle, alpha));
+        rt->DrawRoundedRectangle(D2D1::RoundedRect(chipRc, 5.0f, 5.0f), brush, 1.0f);
+
+        if (fmtRowSub_) {
+            brush->SetColor(WithAlpha(pal.textPrimary, alpha));
+            rt->DrawText(kPreviewWords[i], static_cast<UINT32>(wcslen(kPreviewWords[i])), fmtRowSub_,
+                D2D1::RectF(chipRc.left + 8.0f, chipRc.top, chipRc.right - 56.0f, chipRc.bottom), brush);
+        }
+        if (fmtSmall_) {
+            std::wstring sc = Core::GetSuggestionSlotShortcut(cfg_.suggestionHotkey, i);
+            fmtSmall_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            brush->SetColor(FadeColor(pal.textTertiary, alpha));
+            rt->DrawText(sc.c_str(), static_cast<UINT32>(sc.size()), fmtSmall_,
+                D2D1::RectF(chipRc.left + 44.0f, chipRc.top, chipRc.right - 7.0f, chipRc.bottom), brush);
+            fmtSmall_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
     }
 }
 
@@ -2094,6 +2396,7 @@ void SettingsWindow::RenderNow(HDC fallbackDstDC) {
             float outAlpha = (std::max)(0.0f, 1.0f - ease * 1.6f);
             if (outAlpha > 0.01f) {
                 if (prevTab_ == SettingsTab::General) DrawGeneralPage(rt, pal, brush, outOffsetY, outAlpha);
+                else if (prevTab_ == SettingsTab::Autocorrect) DrawAutocorrectPage(rt, pal, brush, outOffsetY, outAlpha);
                 else if (prevTab_ == SettingsTab::AppLayouts) DrawAppLayoutsPage(rt, pal, brush, outOffsetY, outAlpha);
                 else if (prevTab_ == SettingsTab::Dictionary) DrawDictionaryPage(rt, pal, brush, outOffsetY, outAlpha);
                 else DrawExclusionsPage(rt, pal, brush, outOffsetY, outAlpha);
@@ -2101,6 +2404,7 @@ void SettingsWindow::RenderNow(HDC fallbackDstDC) {
         }
 
         if (activeTab_ == SettingsTab::General) DrawGeneralPage(rt, pal, brush, inOffsetY, inAlpha);
+        else if (activeTab_ == SettingsTab::Autocorrect) DrawAutocorrectPage(rt, pal, brush, inOffsetY, inAlpha);
         else if (activeTab_ == SettingsTab::AppLayouts) DrawAppLayoutsPage(rt, pal, brush, inOffsetY, inAlpha);
         else if (activeTab_ == SettingsTab::Dictionary) DrawDictionaryPage(rt, pal, brush, inOffsetY, inAlpha);
         else DrawExclusionsPage(rt, pal, brush, inOffsetY, inAlpha);

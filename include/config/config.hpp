@@ -22,6 +22,15 @@ enum class ThemeMode {
     Dark
 };
 
+enum class SuggestionHotkey {
+    Ctrl123 = 0,
+    Alt123,
+    CtrlShift123,
+    CtrlAlt123,
+    F1F2F3,
+    AltQWE
+};
+
 struct AppLayoutRule {
     std::wstring processName;
     AppLayout layout = AppLayout::English;
@@ -47,6 +56,11 @@ struct AppConfig {
     bool doubleCapsConvert = true;
     bool passwordGuard = true;
     bool autostart = false;
+    bool autoSpacePunctuation = true;
+    bool autoCapitalize = true;
+    bool autoCorrectWords = true;
+    bool wordSuggestions = true;
+    SuggestionHotkey suggestionHotkey = SuggestionHotkey::Ctrl123;
     ThemeMode theme = ThemeMode::Auto;
     std::vector<std::wstring> exclusions = {
         L"cs2.exe",
@@ -108,6 +122,13 @@ public:
     bool CapsHoldSwitch() const { return capsHoldSwitchAtomic_.load(std::memory_order_relaxed); }
     bool DoubleCapsConvert() const { return doubleCapsConvertAtomic_.load(std::memory_order_relaxed); }
     bool PasswordGuardEnabled() const { return passwordGuardAtomic_.load(std::memory_order_relaxed); }
+    bool AutoSpacePunctuation() const { return autoSpacePunctuationAtomic_.load(std::memory_order_relaxed); }
+    bool AutoCapitalize() const { return autoCapitalizeAtomic_.load(std::memory_order_relaxed); }
+    bool AutoCorrectWords() const { return autoCorrectWordsAtomic_.load(std::memory_order_relaxed); }
+    bool WordSuggestions() const { return wordSuggestionsAtomic_.load(std::memory_order_relaxed); }
+    SuggestionHotkey GetSuggestionHotkey() const {
+        return static_cast<SuggestionHotkey>(suggestionHotkeyAtomic_.load(std::memory_order_relaxed));
+    }
     bool HasAppLayoutRules() const { return hasAppLayoutRulesAtomic_.load(std::memory_order_relaxed); }
     uint64_t GetAppLayoutsVersion() const { return appLayoutsVersion_.load(std::memory_order_relaxed); }
     bool HasWordDictionaryRules() const { return hasWordDictionaryAtomic_.load(std::memory_order_relaxed); }
@@ -142,6 +163,11 @@ private:
     std::atomic<bool> capsHoldSwitchAtomic_{ true };
     std::atomic<bool> doubleCapsConvertAtomic_{ true };
     std::atomic<bool> passwordGuardAtomic_{ true };
+    std::atomic<bool> autoSpacePunctuationAtomic_{ true };
+    std::atomic<bool> autoCapitalizeAtomic_{ true };
+    std::atomic<bool> autoCorrectWordsAtomic_{ true };
+    std::atomic<bool> wordSuggestionsAtomic_{ true };
+    std::atomic<int> suggestionHotkeyAtomic_{ static_cast<int>(SuggestionHotkey::Ctrl123) };
     std::atomic<bool> hasAppLayoutRulesAtomic_{ false };
     std::atomic<uint64_t> appLayoutsVersion_{ 0 };
     std::atomic<bool> hasWordDictionaryAtomic_{ true };

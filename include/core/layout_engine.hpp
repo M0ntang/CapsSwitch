@@ -39,6 +39,7 @@ public:
     // Simulation of replacement text via SendInput
     wchar_t GetShiftedDigitChar(WORD vkCode, DWORD scanCode, WORD targetLang);
     void SendUnicodeChar(wchar_t ch);
+    void SendAltMenuMaskKey();
     void SimulateReplacement(size_t eraseCount, const std::wstring& newText);
 
     // Clipboard helpers

@@ -595,15 +595,33 @@ void LayoutEngine::SendUnicodeChar(wchar_t ch) {
     SendInput(2, inputs, sizeof(INPUT));
 }
 
+void LayoutEngine::SendAltMenuMaskKey() {
+    SimulatingInputGuard guard(s_simulatingDepth);
+
+    INPUT inputs[2] = {};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = 0xE8;
+
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 0xE8;
+    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
+
+    SendInput(2, inputs, sizeof(INPUT));
+}
+
 void LayoutEngine::SimulateReplacement(size_t eraseCount, const std::wstring& newText) {
     SimulatingInputGuard guard(s_simulatingDepth);
 
     std::vector<INPUT> inputs;
-    inputs.reserve(4 + eraseCount * 2 + newText.length() * 2);
+    inputs.reserve(8 + eraseCount * 2 + newText.length() * 2);
 
-    // Release held Shift so Backspace/Return are not interpreted as Shift+Backspace / Shift+Enter
+    // Release held modifiers so Backspace/Return are not interpreted as Ctrl/Alt/Shift chords
     AppendKeyReleaseIfDown(inputs, VK_LSHIFT, 0x2A);
     AppendKeyReleaseIfDown(inputs, VK_RSHIFT, 0x36);
+    AppendKeyReleaseIfDown(inputs, VK_LCONTROL, 0x1D);
+    AppendKeyReleaseIfDown(inputs, VK_RCONTROL, 0x1D);
+    AppendKeyReleaseIfDown(inputs, VK_LMENU, 0x38);
+    AppendKeyReleaseIfDown(inputs, VK_RMENU, 0x38);
 
     // 1. Simulate Backspace x eraseCount
     for (size_t i = 0; i < eraseCount; ++i) {

@@ -7,6 +7,9 @@
 #include "core/caps_state_machine.hpp"
 #include "core/detector.hpp"
 #include "core/layout_engine.hpp"
+#include "core/spell_engine.hpp"
+#include "core/suggestion_hotkey.hpp"
+#include "core/text_assistant.hpp"
 
 using namespace Core;
 using namespace Config;
@@ -382,6 +385,268 @@ void TestDetectorCustomDictionaryAndHeuristics() {
     ++g_testsPassed;
 }
 
+void TestSuggestionHotkeyMatching() {
+    // Ctrl + 1/2/3 (strict modifier matching)
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, '1', false, true, false, false) == 0);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, '2', false, true, false, false) == 1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, VK_NUMPAD3, false, true, false, false) == 2);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, '1', true, true, false, false) == -1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, '1', false, true, true, false) == -1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Ctrl123, '1', false, true, false, true) == -1);
+
+    // Alt + 1/2/3
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Alt123, '1', false, false, true, false) == 0);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Alt123, '2', false, false, true, false) == 1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Alt123, '3', false, false, true, false) == 2);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::Alt123, '1', false, true, true, false) == -1);
+    CHECK(DoesSuggestionHotkeyUseAlt(SuggestionHotkey::Alt123));
+    CHECK(!DoesSuggestionHotkeyUseAlt(SuggestionHotkey::Ctrl123));
+
+    // Ctrl + Shift + 1/2/3
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::CtrlShift123, '2', true, true, false, false) == 1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::CtrlShift123, '2', false, true, false, false) == -1);
+
+    // Ctrl + Alt + 1/2/3
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::CtrlAlt123, '3', false, true, true, false) == 2);
+    CHECK(DoesSuggestionHotkeyUseAlt(SuggestionHotkey::CtrlAlt123));
+
+    // F1 / F2 / F3
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::F1F2F3, VK_F1, false, false, false, false) == 0);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::F1F2F3, VK_F2, false, false, false, false) == 1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::F1F2F3, VK_F3, false, false, false, false) == 2);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::F1F2F3, VK_F1, false, true, false, false) == -1);
+
+    // Alt + Q / W / E
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::AltQWE, 'Q', false, false, true, false) == 0);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::AltQWE, 'W', false, false, true, false) == 1);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::AltQWE, 'E', false, false, true, false) == 2);
+    CHECK(MatchSuggestionHotkey(SuggestionHotkey::AltQWE, 'Q', false, true, true, false) == -1);
+    CHECK(DoesSuggestionHotkeyUseAlt(SuggestionHotkey::AltQWE));
+
+    // Shortcut labels
+    CHECK(GetSuggestionSlotShortcut(SuggestionHotkey::Ctrl123, 0) == L"Ctrl+1");
+    CHECK(GetSuggestionSlotShortcut(SuggestionHotkey::AltQWE, 2) == L"Alt+E");
+    CHECK(GetSuggestionSlotShortcut(SuggestionHotkey::F1F2F3, 1) == L"F2");
+
+    ++g_testsPassed;
+}
+
+void TestConfigAutocorrectRoundTrip() {
+    AppConfig cfg;
+    cfg.autoSpacePunctuation = false;
+    cfg.autoCapitalize = false;
+    cfg.autoCorrectWords = true;
+    cfg.wordSuggestions = false;
+    cfg.suggestionHotkey = SuggestionHotkey::AltQWE;
+
+    std::string json = SerializeConfigJson(cfg);
+
+    AppConfig parsed;
+    ParseConfigJson(json, parsed);
+
+    CHECK(parsed.autoSpacePunctuation == false);
+    CHECK(parsed.autoCapitalize == false);
+    CHECK(parsed.autoCorrectWords == true);
+    CHECK(parsed.wordSuggestions == false);
+    CHECK(parsed.suggestionHotkey == SuggestionHotkey::AltQWE);
+
+    // Legacy config without new keys must preserve true defaults & Ctrl123
+    AppConfig legacy;
+    std::string legacyJson = R"({"auto_switch": true, "theme": "dark"})";
+    ParseConfigJson(legacyJson, legacy);
+    CHECK(legacy.autoSpacePunctuation == true);
+    CHECK(legacy.autoCapitalize == true);
+    CHECK(legacy.autoCorrectWords == true);
+    CHECK(legacy.wordSuggestions == true);
+    CHECK(legacy.suggestionHotkey == SuggestionHotkey::Ctrl123);
+
+    ++g_testsPassed;
+}
+
+void TestSpellEnginePredictionsAndAutocorrect() {
+    CHECK(SpellEngine::DamerauLevenshteinDistance(L"привет", L"привте") == 1);
+    CHECK(SpellEngine::DamerauLevenshteinDistance(L"teh", L"the") == 1);
+    CHECK(SpellEngine::DamerauLevenshteinDistance(L"hello", L"hello") == 0);
+
+    CHECK(SpellEngine::ApplyOriginalCase(L"Привет", L"привет") == L"Привет");
+    CHECK(SpellEngine::ApplyOriginalCase(L"ПРИВЕТ", L"привет") == L"ПРИВЕТ");
+    CHECK(SpellEngine::ApplyOriginalCase(L"hello", L"world") == L"world");
+
+    CHECK(SpellEngine::IsSkippableForAutocorrect(L"ok"));
+    CHECK(SpellEngine::IsSkippableForAutocorrect(L"USA"));
+    CHECK(SpellEngine::IsSkippableForAutocorrect(L"CapsSwitch"));
+    CHECK(SpellEngine::IsSkippableForAutocorrect(L"v2"));
+    CHECK(!SpellEngine::IsSkippableForAutocorrect(L"привте"));
+
+    auto& spell = SpellEngine::Instance();
+    spell.Initialize();
+
+    // Typo autocorrection (works both with Windows ISpellChecker and built-in lexicon fallback)
+    CHECK(spell.SuggestAutoCorrection(L"привте", WordLanguage::Russian) == L"привет");
+    CHECK(spell.SuggestAutoCorrection(L"Привте", WordLanguage::Russian) == L"Привет");
+    CHECK(spell.SuggestAutoCorrection(L"teh", WordLanguage::English) == L"the");
+    CHECK(spell.SuggestAutoCorrection(L"helo", WordLanguage::English) == L"hello");
+
+    // Valid words and acronyms should never be altered
+    CHECK(spell.SuggestAutoCorrection(L"привет", WordLanguage::Russian).empty());
+    CHECK(spell.SuggestAutoCorrection(L"hello", WordLanguage::English).empty());
+    CHECK(spell.SuggestAutoCorrection(L"NASA", WordLanguage::English).empty());
+
+    // Prefix predictions (max 3)
+    auto ruPreds = spell.GetPredictions(L"прив", WordLanguage::Russian, 3);
+    CHECK(!ruPreds.empty() && ruPreds.size() <= 3);
+    bool foundPrivet = false;
+    for (const auto& w : ruPreds) {
+        if (w == L"привет") foundPrivet = true;
+    }
+    CHECK(foundPrivet);
+
+    auto ruCapPreds = spell.GetPredictions(L"Прив", WordLanguage::Russian, 3);
+    CHECK(!ruCapPreds.empty());
+    CHECK(ruCapPreds[0][0] == L'П');
+
+    auto enPreds = spell.GetPredictions(L"hel", WordLanguage::English, 3);
+    CHECK(!enPreds.empty() && enPreds.size() <= 3);
+
+    // Wrong-layout Russian word typed in EN ("ghbdtn") should not produce gibberish EN predictions
+    auto wrongLayoutPreds = spell.GetPredictions(L"ghbdtn", WordLanguage::English, 3);
+    CHECK(wrongLayoutPreds.empty());
+
+    spell.Shutdown();
+    ++g_testsPassed;
+}
+
+void TestTextAssistantEndToEnd() {
+    auto& spell = SpellEngine::Instance();
+    spell.Initialize();
+
+    TextAssistant ta;
+    TextAssistConfig cfg{ true, true, true, true };
+
+    // 1. Auto-space after comma + duplicate space suppression + auto-cap after period
+    for (wchar_t ch : std::wstring(L"привет")) {
+        auto a = ta.OnChar(ch, LANG_ID_RU, false, false, false, cfg);
+        CHECK(!a.hasReplacement && a.appendChar == 0);
+    }
+    auto commaAct = ta.OnChar(L',', LANG_ID_RU, false, false, false, cfg);
+    CHECK(commaAct.appendChar == L' ');
+    CHECK(ta.ConsumeSuppressedSpace());
+    CHECK(!ta.ConsumeSuppressedSpace()); // consumed only once
+
+    // Next word after comma should NOT capitalize
+    auto kAct = ta.OnChar(L'к', LANG_ID_RU, false, false, false, cfg);
+    CHECK(!kAct.hasReplacement);
+    ta.OnChar(L'а', LANG_ID_RU, false, false, false, cfg);
+    ta.OnChar(L'к', LANG_ID_RU, false, false, false, cfg);
+
+    // Period triggers auto-space + next word auto-capitalization
+    auto dotAct = ta.OnChar(L'.', LANG_ID_RU, false, false, false, cfg);
+    CHECK(dotAct.appendChar == L' ');
+    CHECK(ta.ShouldCapitalizeNext());
+
+    // Typing another '.' immediately collapses the auto-space into ".." and clears auto-cap
+    auto secondDot = ta.OnChar(L'.', LANG_ID_RU, false, false, false, cfg);
+    CHECK(secondDot.hasReplacement && secondDot.eraseCount == 2 && secondDot.replacementText == L".");
+    CHECK(!ta.ShouldCapitalizeNext());
+
+    // After Space following "...", auto-capitalization activates on next lowercase letter
+    ta.OnDelimiter(L' ', false, LANG_ID_RU, cfg);
+    CHECK(ta.ShouldCapitalizeNext());
+    auto capAct = ta.OnChar(L'п', LANG_ID_RU, false, false, false, cfg);
+    CHECK(capAct.hasReplacement && capAct.eraseCount == 1 && capAct.replacementText == L"П");
+    CHECK(capAct.syncDetectorBuffer && capAct.newDetectorBuffer == L"П");
+
+    // Backspace down to empty restores capitalizeNext_
+    ta.OnBackspace(LANG_ID_RU, cfg);
+    CHECK(ta.ShouldCapitalizeNext());
+    auto capAct2 = ta.OnChar(L'д', LANG_ID_RU, false, false, false, cfg);
+    CHECK(capAct2.hasReplacement && capAct2.replacementText == L"Д");
+
+    // 2. Digit / URL protection
+    ta.Reset();
+    ta.OnChar(L'3', LANG_ID_EN, false, false, false, cfg);
+    auto numDot = ta.OnChar(L'.', LANG_ID_EN, false, false, false, cfg);
+    CHECK(numDot.appendChar == 0);
+    ta.OnDelimiter(L' ', false, LANG_ID_EN, cfg);
+
+    for (wchar_t ch : std::wstring(L"https")) {
+        ta.OnChar(ch, LANG_ID_EN, false, false, false, cfg);
+    }
+    auto urlColon = ta.OnChar(L':', LANG_ID_EN, false, false, false, cfg);
+    CHECK(urlColon.appendChar == 0);
+
+    // 3. EN-layout Russian word punctuation protection ("vj;yj" -> ';', "k.,k." -> '.')
+    ta.Reset();
+    ta.OnChar(L'v', LANG_ID_EN, false, false, false, cfg);
+    ta.OnChar(L'j', LANG_ID_EN, false, false, false, cfg);
+    auto ruSemi = ta.OnChar(L';', LANG_ID_EN, false, false, false, cfg);
+    CHECK(ruSemi.appendChar == 0 && !ruSemi.hasReplacement);
+
+    ta.Reset();
+    ta.OnChar(L'k', LANG_ID_EN, false, false, false, cfg);
+    auto ruDot = ta.OnChar(L'.', LANG_ID_EN, false, false, false, cfg);
+    CHECK(ruDot.appendChar == 0 && !ruDot.hasReplacement);
+
+    // 4. Autocorrect on Space + standalone English 'i' -> 'I'
+    ta.Reset();
+    for (wchar_t ch : std::wstring(L"привте")) {
+        ta.OnChar(ch, LANG_ID_RU, false, false, false, cfg);
+    }
+    auto fixAct = ta.OnDelimiter(L' ', false, LANG_ID_RU, cfg);
+    CHECK(fixAct.hasReplacement && fixAct.eraseCount == 7 && fixAct.replacementText == L"привет ");
+
+    ta.Reset();
+    ta.OnChar(L'i', LANG_ID_EN, false, false, false, cfg);
+    auto iAct = ta.OnDelimiter(L' ', false, LANG_ID_EN, cfg);
+    CHECK(iAct.hasReplacement && iAct.eraseCount == 2 && iAct.replacementText == L"I ");
+
+    // 5. Predictive suggestion acceptance + comma space-collapse
+    ta.Reset();
+    ta.OnChar(L'п', LANG_ID_RU, false, false, false, cfg);
+    ta.OnChar(L'р', LANG_ID_RU, false, false, false, cfg);
+    ta.OnChar(L'и', LANG_ID_RU, false, false, false, cfg);
+    auto sugAct = ta.OnChar(L'в', LANG_ID_RU, false, false, false, cfg);
+    CHECK(sugAct.updateSuggestions && !sugAct.suggestions.empty() && sugAct.suggestions.size() <= 3);
+    auto accAct = ta.AcceptSuggestion(0, cfg);
+    CHECK(accAct.hasReplacement && accAct.eraseCount == 4);
+    CHECK(!accAct.replacementText.empty() && accAct.replacementText.back() == L' ');
+    CHECK(ta.ConsumeSuppressedSpace());
+
+    // Typing comma right after accepting a suggestion collapses "word " + "," into "word, "
+    auto postComma = ta.OnChar(L',', LANG_ID_RU, false, false, false, cfg);
+    CHECK(postComma.hasReplacement && postComma.eraseCount == 2 && postComma.replacementText == L", ");
+
+    // 6. Abbreviation protection ("Mr." does NOT auto-capitalize next word)
+    ta.Reset();
+    ta.OnChar(L'M', LANG_ID_EN, true, false, false, cfg);
+    ta.OnChar(L'r', LANG_ID_EN, false, false, false, cfg);
+    auto mrDot = ta.OnChar(L'.', LANG_ID_EN, false, false, false, cfg);
+    CHECK(mrDot.appendChar == L' ');
+    CHECK(!ta.ShouldCapitalizeNext());
+
+    // 7. Individual feature toggles off
+    ta.Reset();
+    TextAssistConfig offCfg{ false, false, false, false };
+    ta.OnChar(L'i', LANG_ID_EN, false, false, false, offCfg);
+    auto noI = ta.OnChar(L'.', LANG_ID_EN, false, false, false, offCfg);
+    CHECK(!noI.hasReplacement && noI.appendChar == 0);
+    CHECK(!ta.ShouldCapitalizeNext());
+
+    // 8. Burst pendingAutoSpace followed immediately by second '.' must NOT insert a space
+    ta.Reset();
+    CHECK(!ta.NeedsDeliveryWaitForChar(L'п'));
+    CHECK(ta.NeedsDeliveryWaitForChar(L','));
+    ta.OnChar(L'д', LANG_ID_RU, false, false, false, cfg);
+    ta.OnChar(L'а', LANG_ID_RU, false, false, false, cfg);
+    auto burstDot1 = ta.OnChar(L'.', LANG_ID_RU, false, false, true, cfg);
+    CHECK(burstDot1.appendChar == 0);
+    auto burstDot2 = ta.OnChar(L'.', LANG_ID_RU, false, false, false, cfg);
+    CHECK(!burstDot2.hasReplacement && burstDot2.appendChar == 0);
+
+    spell.Shutdown();
+    ++g_testsPassed;
+}
+
 } // namespace
 
 int main() {
@@ -392,6 +657,10 @@ int main() {
     TestDoubleCapsAutoRepeatAndWinCaps();
     TestConfigJsonRoundTripAndBackwardCompat();
     TestDetectorCustomDictionaryAndHeuristics();
+    TestSuggestionHotkeyMatching();
+    TestConfigAutocorrectRoundTrip();
+    TestSpellEnginePredictionsAndAutocorrect();
+    TestTextAssistantEndToEnd();
 
     std::cout << "All " << g_testsPassed << " test suites passed!" << std::endl;
     return 0;

@@ -1,6 +1,6 @@
 # CapsSwitch ⚡
 
-[![Release](https://img.shields.io/badge/Release-v1.4.1-blue.svg)](https://github.com/M0ntang/CapsSwitch/releases)
+[![Release](https://img.shields.io/badge/Release-v1.5.0-blue.svg)](https://github.com/M0ntang/CapsSwitch/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%7C%2011%20(x64)-0078D4.svg)](https://microsoft.com/windows)
 [![RAM](https://img.shields.io/badge/RAM-%3C%202--5%20MB-10B981.svg)]()
 [![License](https://img.shields.io/badge/License-MIT-lightgrey.svg)]()
@@ -94,6 +94,13 @@ CapsSwitch/
 ### 3.1. Пользовательский словарь автопереключения
 - Вкладка **«Словарь»** в окне настроек (и объект `switch_dictionary` в `config.json`) позволяет задавать слова, которые должны автоматически переключаться в нужную раскладку (`RU` или `EN`), даже если слово короткое, без гласных или совпадает с фонетикой другой раскладки.
 
+### 3.2. Автоисправление и подсказки слов (Android / iOS)
+- Отдельная вкладка **«Автоисправление»** в окне настроек объединяет функции мобильного умного ввода:
+  - **Автопробел после знаков препинания:** автоматически добавляет пробел после `,`, `.`, `!`, `?`, `;`, `:` с подавлением повторного ручного `Space`, защитой чисел (`3.14`, `12:30`), URL/почты и русских слов в английской раскладке.
+  - **Автоматическая большая буква:** заглавная буква в начале предложения (после `.`, `!`, `?`), с новой строки (`Enter`) и для одиночного английского `i` $\rightarrow$ `I`, с защитой сокращений (`т.е.`, `т.д.`, `Mr.`, `Dr.`).
+  - **Автоисправление слов:** исправление опечаток в русских и английских словах через системный движок орфографии Windows (`ISpellChecker`) и встроенный частотный словарь.
+  - **Подсказки из 3 слов под курсором:** горизонтальная панель в стиле светлого полупрозрачного контекстного меню Windows 11 (`Acrylic`) с тремя вариантами слов, разделёнными тонкими линиями. Поддерживается выбор кликом мыши или настраиваемой горячей клавишей (`Ctrl + 1/2/3` по умолчанию, а также `Alt + 1/2/3`, `Ctrl + Shift + 1/2/3`, `Ctrl + Alt + 1/2/3`, `F1/F2/F3`, `Alt + Q/W/E`).
+
 ### 4. Системный трей Windows 10/11
 - Динамическая иконка в трее (Notification Area), отображающая текущую раскладку активного окна:
   - 🔵 **EN** — синий бейдж Fluent Design для английского языка.
@@ -130,6 +137,11 @@ CapsSwitch/
   "double_caps_convert": true,
   "password_guard": true,
   "autostart": false,
+  "auto_space_punctuation": true,
+  "auto_capitalize": true,
+  "auto_correct_words": true,
+  "word_suggestions": true,
+  "suggestion_hotkey": "ctrl_123",
   "exclusions": [
     "cs2.exe",
     "dota2.exe",

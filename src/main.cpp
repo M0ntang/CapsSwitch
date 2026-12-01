@@ -7,6 +7,7 @@
 #include "ui/fluent_menu.hpp"
 #include "ui/fluent_theme.hpp"
 #include "ui/settings_window.hpp"
+#include "ui/suggestion_popup.hpp"
 
 static const wchar_t* MSG_WINDOW_CLASS = L"CapsSwitchMessageReceiver";
 static const wchar_t* MUTEX_NAME = L"Local\\CapsSwitch_SingleInstance_Mutex";
@@ -40,7 +41,9 @@ LRESULT CALLBACK MessageWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
     case WM_TIMER: {
         if (wParam == TIMER_TRIM_WORKING_SET) {
-            if (!UI::SettingsWindow::Instance().IsVisible() && !UI::FluentMenu::Instance().IsVisible()) {
+            if (!UI::SettingsWindow::Instance().IsVisible() &&
+                !UI::FluentMenu::Instance().IsVisible() &&
+                !UI::SuggestionPopup::Instance().IsVisible()) {
                 Platform::TrimWorkingSet();
             }
         } else if (wParam == TIMER_SYNC_TRAY_LAYOUT) {
@@ -100,9 +103,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
         HWND_MESSAGE, nullptr, hInstance, nullptr
     );
 
-    // 4. Initialize Settings Window & prewarm GPU popup menu
+    // 4. Initialize Settings Window & prewarm GPU popup surfaces
     UI::SettingsWindow::Instance().Create();
     UI::FluentMenu::Instance().Prewarm();
+    UI::SuggestionPopup::Instance().Prewarm();
+    UI::SuggestionPopup::Instance().SetOnSuggestionClicked([](int slotIndex) {
+        Core::HookManager::Instance().PostAcceptSuggestion(slotIndex);
+    });
 
     // Check command line arguments: if "--settings" passed, open settings window
     if (lpCmdLine && wcsstr(lpCmdLine, L"--settings")) {
@@ -168,6 +175,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE /*hPrevInstance*/, LPWSTR lpC
     KillTimer(g_hMsgWnd, TIMER_TRIM_WORKING_SET);
     KillTimer(g_hMsgWnd, TIMER_SYNC_TRAY_LAYOUT);
     Core::HookManager::Instance().Stop();
+    UI::SuggestionPopup::Instance().Destroy();
     UI::FluentMenu::Instance().Destroy();
     UI::SettingsWindow::Instance().Destroy();
     Platform::TrayIcon::Instance().Destroy();

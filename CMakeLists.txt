@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CapsSwitch VERSION 1.4.1 LANGUAGES CXX RC)
+project(CapsSwitch VERSION 1.5.0 LANGUAGES CXX RC)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,12 +12,16 @@ set(SOURCES
     src/core/detector.cpp
     src/core/hook.cpp
     src/core/layout_engine.cpp
+    src/core/spell_engine.cpp
+    src/core/text_assistant.cpp
+    src/platform/caret_locator.cpp
     src/platform/password_guard.cpp
     src/platform/tray.cpp
     src/platform/win32_utils.cpp
     src/ui/fluent_menu.cpp
     src/ui/fluent_theme.cpp
     src/ui/settings_window.cpp
+    src/ui/suggestion_popup.cpp
     res/resource.rc
 )
 
@@ -41,6 +45,7 @@ if(MSVC)
         dwmapi
         ole32
         oleaut32
+        oleacc
         uiautomationcore
         comctl32
         comdlg32
@@ -65,6 +70,7 @@ else()
         dwmapi
         ole32
         oleaut32
+        oleacc
         uiautomationcore
         comctl32
         comdlg32
